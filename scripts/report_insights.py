@@ -138,6 +138,9 @@ def industry_history(directory, dates, current, previous):
     source = current['source']
     sessions=json_read(directory/'trading_sessions.json',[])
     same = previous.get('source')==source
+    backfill=json_read(directory/'industry_backfill.json',{})
+    if backfill.get('date') != directory.name:
+        backfill={}
     rows=[]
     for name,r in sorted(today.items(),key=lambda x:x[1].get('change_pct') or 0,reverse=True):
         item={'name':name,'ret_1d':number(r.get('change_pct')),'previous':number(old.get(name,{}).get('change_pct')) if same else None}
@@ -158,9 +161,14 @@ def industry_history(directory, dates, current, previous):
             item['state']='短中期同向走强' if item['ret_1d']>0 and item['ret_5d']>0 else '当日反弹、5日仍弱' if item['ret_1d']>0 else '当日走弱'
         elif item['previous'] is not None and item['ret_1d'] is not None:
             item['state']='由涨转跌' if item['previous']>0 and item['ret_1d']<0 else '由跌转涨' if item['previous']<0 and item['ret_1d']>0 else '两日同向，趋势未确认'
+        extra=backfill.get('rows',{}).get(name)
+        if extra and abs(extra['ret_1d']-item['ret_1d']) < 0.02:
+            for key in ('previous','ret_5d','ret_20d','amount_share'):
+                item[key]=extra[key]
+            item['state']='短线反弹，20日仍下跌' if item['ret_1d']>0 and item['ret_20d']<0 else '短中期同向走强' if item['ret_5d']>0 and item['ret_20d']>0 else '涨跌分化'
         rows.append(item)
     return {'source':source,'complete':current.get('complete',False),'rows':rows,
-            'note':'旧报告仅恢复榜单内行业；5/20日只在连续报告日有完整同源行业快照时计算。不拼接不同分类体系，不将缺失值填零。'}
+            'note':backfill.get('note','旧报告仅恢复榜单内行业；5/20日只在连续报告日有完整同源行业快照时计算。不拼接不同分类体系，不将缺失值填零。')}
 
 
 def build_context(directory, md=None):

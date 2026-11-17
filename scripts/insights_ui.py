@@ -175,8 +175,8 @@ def markdown_append(md, context):
         for h in ('1','5','20'):
             obs=stock['horizons'][h];cells.append(pct(obs['return']*100)+' / '+obs['signal_date'] if obs else '尚无成熟历史')
         lines.append('| '+' | '.join(cells)+' |')
-    lines+=['',context['history']['note'],'','### 行业持续跟踪','','| 行业 | 当日 | 5日 | 20日 | 状态 |','|---|---|---|---|---|']
-    lines+=['| '+' | '.join([r['name'],pct(r['ret_1d']),pct(r['ret_5d']),pct(r['ret_20d']),r['state']])+' |' for r in context['industries']['rows']]
+    lines+=['',context['history']['note'],'','### 行业持续跟踪','','| 行业 | 上一报告日 | 当日 | 5日 | 20日 | 上涨占比 | 成交占比 | 状态 |','|---|---|---|---|---|---|---|---|']
+    lines+=['| '+' | '.join([r['name'],pct(r['previous']),pct(r['ret_1d']),pct(r['ret_5d']),pct(r['ret_20d']),pct(r['breadth']),pct(r['amount_share']),r['state']])+' |' for r in context['industries']['rows']]
     lines+=['',context['industries']['note'],'','### 新闻核验记录','']
     for title,a in context.get('news_audit',{}).items():
         lines.append(f"- {title}：{a.get('claim_status','待核验')}；{a.get('note') or a.get('error','正文未取得')}；[核验来源]({a.get('url','')})。")
