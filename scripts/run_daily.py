@@ -250,7 +250,7 @@ def fetch_industry_dynamics(industry_names: list[str]) -> tuple[dict[str, Any], 
     """Fetch same-day industry breadth/ranking once, then match candidate industries."""
     params = {
         "pn": "1", "pz": "100", "po": "1", "np": "1", "fltt": "2", "invt": "2",
-        "fid": "f3", "fs": "m:90+t:2",
+        "fid": "f12", "fs": "m:90+t:2",
         "fields": "f2,f3,f4,f12,f14,f104,f105,f136,f140",
     }
     try:
@@ -258,6 +258,17 @@ def fetch_industry_dynamics(industry_names: list[str]) -> tuple[dict[str, Any], 
         response.raise_for_status()
         items = ((response.json().get("data") or {}).get("diff") or [])
         if isinstance(items, dict): items = list(items.values())
+        total = int(response.json()['data'].get('total', len(items)))
+        page_size = len(items)
+        if not page_size: raise RuntimeError("行业列表为空")
+        for page in range(2, (total + page_size - 1) // page_size + 1):
+            page_params = dict(params, pn=str(page), pz=str(page_size))
+            page_response = requests.get(EASTMONEY_INDUSTRY_URL, params=page_params, headers={"User-Agent": UA}, timeout=20)
+            page_response.raise_for_status()
+            page_items = page_response.json()['data']['diff']
+            items.extend(page_items.values() if isinstance(page_items, dict) else page_items)
+        if len({x['f12'] for x in items}) != total:
+            raise RuntimeError("行业列表分页不完整")
         rows = [{"name": str(x.get("f14") or ""), "change_pct": _number(x.get("f3")), "up_count": _number(x.get("f104")), "down_count": _number(x.get("f105")), "leader": str(x.get("f140") or "")} for x in items]
         if not rows: raise RuntimeError("东方财富行业板块返回空数据")
         matched = {}
@@ -2531,6 +2542,8 @@ def main() -> int:
         from report_insights import capture_inputs, build_context, write_json
         from news_evidence import collect
         capture_inputs(report_dir, snapshot, industry_dynamics, signals, market_context, benchmark)
+        from backfill_industry_report import backfill
+        backfill(report_dir)
         write_json(report_dir / 'news_audit.json', collect(market_context.get('events', [])))
         context = build_context(report_dir, report)
         from insights_ui import markdown_append
