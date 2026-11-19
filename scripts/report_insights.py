@@ -131,6 +131,28 @@ def mature_history(signals, picks, date, available):
     return {'available':available,'stocks':result,'counts':counts,'note':'每个周期分别取该股此前最近一条已成熟信号，不同周期可能来自不同日期。重复个股/重叠窗口并非独立样本。'}
 
 
+def industry_state(day, five, twenty):
+    """Describe horizon returns; never imply every intervening session moved alike."""
+    values = [number(v) for v in (day, five, twenty)]
+    if any(v is None for v in values):
+        return ' / '.join(label + ('待补查' if value is None else '上涨' if value > 0 else '下跌' if value < 0 else '持平')
+                          for label, value in zip(('当日', '5日', '20日'), values))
+    # Match the two-decimal percentages displayed in the report.
+    signs = tuple(1 if round(v, 2) > 0 else -1 if round(v, 2) < 0 else 0 for v in values)
+    labels = {
+        (1, 1, 1): '短中期均上涨',
+        (-1, -1, -1): '短中期均下跌',
+        (1, 1, -1): '当日、5日上涨，20日仍下跌',
+        (1, -1, -1): '仅当日反弹，5日、20日仍下跌',
+        (-1, 1, 1): '当日回落，5日、20日仍上涨',
+        (-1, -1, 1): '当日、5日下跌，20日仍上涨',
+        (1, -1, 1): '当日反弹，5日下跌、20日上涨',
+        (-1, 1, -1): '当日回落，5日上涨、20日下跌',
+    }
+    return labels.get(signs) or '，'.join(label + {1:'上涨', -1:'下跌', 0:'持平'}[sign]
+                                         for label, sign in zip(('当日', '5日', '20日'), signs))
+
+
 def industry_history(directory, dates, current, previous):
     today = {r['name']:r for r in current.get('rows',[])}
     old = {r['name']:r for r in previous.get('rows',[])}
@@ -165,7 +187,7 @@ def industry_history(directory, dates, current, previous):
         if extra and abs(extra['ret_1d']-item['ret_1d']) < 0.02:
             for key in ('previous','ret_5d','ret_20d','amount_share'):
                 item[key]=extra[key]
-            item['state']='短线反弹，20日仍下跌' if item['ret_1d']>0 and item['ret_20d']<0 else '短中期同向走强' if item['ret_5d']>0 and item['ret_20d']>0 else '涨跌分化'
+        item['state']=industry_state(item['ret_1d'], item['ret_5d'], item['ret_20d'])
         rows.append(item)
     return {'source':source,'complete':current.get('complete',False),'rows':rows,
             'note':backfill.get('note','旧报告仅恢复榜单内行业；5/20日只在连续报告日有完整同源行业快照时计算。不拼接不同分类体系，不将缺失值填零。')}
