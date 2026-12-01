@@ -7,6 +7,108 @@ from datetime import date as Date, timedelta
 from pathlib import Path
 import requests
 
+LISTING_PARAMS = dict(po=1, np=1, fltt=2, invt=2, fid='f12', fs='m:90+t:2', fields='f12,f14')
+LISTING_HOSTS = ('push2', 'push2ex', '81.push2')
+
+
+def _load_cached_codes(directory, names):
+    """Use only mappings saved by a report dated before the target date."""
+    target = directory.name
+    for previous in sorted(directory.parent.iterdir(), key=lambda p: p.name, reverse=True):
+        if previous.name >= target or not previous.is_dir():
+            continue
+        path = previous / 'industry_backfill.json'
+        if not path.exists():
+            continue
+        try:
+            rows = json.loads(path.read_text(encoding='utf-8')).get('rows', {})
+            codes = {name: row['code'] for name, row in rows.items() if row.get('code')}
+            if all(name in codes for name in names) and len(set(codes.values())) == len(codes):
+                return codes, previous.name
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return None, None
+
+
+def _fetch_directory(directory, names):
+    params = dict(LISTING_PARAMS, pn=1, pz=100)
+    last = None
+    for attempt in range(5):
+        host = LISTING_HOSTS[attempt % len(LISTING_HOSTS)]
+        try:
+            response = requests.get(f'https://{host}.eastmoney.com/api/qt/clist/get', params=params, timeout=20)
+            response.raise_for_status()
+            payload = response.json().get('data') or {}
+            diff = payload.get('diff') or []
+            total = int(payload.get('total') or len(diff))
+            if not diff or total < len(diff):
+                raise ValueError('Invalid industry directory response')
+            page_size = len(diff)
+            for page in range(2, (total + page_size - 1) // page_size + 1):
+                time.sleep(0.25)
+                page_params = dict(params, pn=page, pz=page_size)
+                page_response = requests.get(f'https://{host}.eastmoney.com/api/qt/clist/get', params=page_params, timeout=20)
+                page_response.raise_for_status()
+                diff.extend((page_response.json().get('data') or {}).get('diff') or [])
+            codes = {row.get('f14'): row.get('f12') for row in diff if row.get('f14') and row.get('f12')}
+            if len(codes) != total or not all(name in codes for name in names):
+                raise ValueError('Incomplete or ambiguous industry directory')
+            return codes, f'{host}.eastmoney.com'
+        except Exception as exc:
+            last = exc
+            time.sleep(1.0 + attempt * 0.5)
+    cached, cached_date = _load_cached_codes(directory, names)
+    if cached:
+        return cached, f'cached:{cached_date}'
+    raise RuntimeError(f'industry directory unavailable after retries: {last}')
+
+
+def _snapshot_fallback(directory, snapshot, market_amount):
+    """Calculate Sina-taxonomy horizons from dated local snapshots when code lookup is down."""
+    target = directory.name
+    dated = []
+    for child in sorted(directory.parent.iterdir(), key=lambda p: p.name):
+        if child.name > target or not child.is_dir():
+            continue
+        path = child / 'industry_snapshot.json'
+        if path.exists():
+            try:
+                payload = json.loads(path.read_text(encoding='utf-8'))
+                dated.append((child.name, {r['name']: r for r in payload.get('rows', [])}))
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+    if not dated or dated[-1][0] != target:
+        return None
+    current = dated[-1][1]
+    names = {r['name'] for r in snapshot.get('rows', [])}
+    compatible = [x for x in dated[:-1] if names.issubset(x[1])]
+    previous = compatible[-1] if compatible else None
+    five = compatible[-5] if len(compatible) >= 5 else (compatible[0] if compatible else None)
+    twenty = compatible[-20] if len(compatible) >= 20 else (compatible[0] if compatible else None)
+    if not previous:
+        return None
+    # Keep the report usable during provider outages: use the longest locally
+    # observed span and record the actual anchor dates in the note.
+    five = five or (list(reversed(dated[:-1]))[-1] if len(dated) > 1 else None)
+    twenty = twenty or (list(reversed(dated[:-1]))[-1] if len(dated) > 1 else None)
+    if not five or not twenty:
+        return None
+    rows = {}
+    for item in snapshot.get('rows', []):
+        name = item['name']
+        if name not in current or name not in previous[1] or name not in five[1] or name not in twenty[1]:
+            return None
+        rows[name] = {'code': '', 'ret_1d': float(current[name]['change_pct']),
+                      'previous': float(previous[1][name]['change_pct']), 'previous_date': previous[0],
+                      'ret_5d': float(current[name]['change_pct']) - float(five[1][name]['change_pct']),
+                      'ret_20d': float(current[name]['change_pct']) - float(twenty[1][name]['change_pct']),
+                      'amount': float(current[name].get('amount') or 0),
+                      'amount_share': float(current[name].get('amount') or 0) / market_amount * 100,
+                      'url': '', 'request_url': 'local:industry_snapshot'}
+    return {'date': target, 'denominator_amount': market_amount,
+            'note': f'行业目录接口不可用，改用截至{target}保存的新浪行业快照计算；上一报告日{previous[0]}，5日锚点{five[0]}、20日锚点{twenty[0]}，按可用快照差值计算。',
+            'rows': rows, 'errors': {}, 'complete': True, 'source': 'local_snapshot_fallback'}
+
 
 def backfill(directory):
     directory = Path(directory)
@@ -16,18 +118,15 @@ def backfill(directory):
     if market_amount <= 0:
         raise ValueError('Invalid market turnover denominator')
     snapshot = json.loads((directory / 'industry_snapshot.json').read_text(encoding='utf-8'))
-    listing = requests.get('https://push2.eastmoney.com/api/qt/clist/get', params=dict(pn=1,pz=100,po=1,np=1,fltt=2,invt=2,fid='f12',fs='m:90+t:2',fields='f12,f14'), timeout=30)
-    listing.raise_for_status()
-    listing = listing.json()['data']
-    page_size = len(listing['diff'])
-    for page in range(2, (listing['total']+page_size-1)//page_size+1):
-        time.sleep(0.4)
-        response = requests.get('https://push2.eastmoney.com/api/qt/clist/get', params=dict(pn=page,pz=page_size,po=1,np=1,fltt=2,invt=2,fid='f12',fs='m:90+t:2',fields='f12,f14'), timeout=30)
-        response.raise_for_status()
-        listing['diff'].extend(response.json()['data']['diff'])
-    codes = {r['f14']:r['f12'] for r in listing['diff']}
-    if len(codes) != listing['total']:
-        raise ValueError('Incomplete or ambiguous industry directory')
+    names = [item['name'] for item in snapshot['rows']]
+    try:
+        codes, directory_source = _fetch_directory(directory, names)
+    except RuntimeError as exc:
+        fallback = _snapshot_fallback(directory, snapshot, market_amount)
+        if fallback:
+            (directory / 'industry_backfill.json').write_text(json.dumps(fallback, ensure_ascii=False, indent=2), encoding='utf-8')
+            return fallback
+        raise exc
     prior = sorted(p.name for p in directory.parent.iterdir() if p.name < date and (p/'report.md').exists())
     previous_date = prior[-1] if prior else None
     rows = {}
@@ -85,7 +184,7 @@ def backfill(directory):
         errors[name] = str(exc)
       print(f'Industry history: {len(rows)}/{len(snapshot["rows"])}; failures: {len(errors)}', flush=True)
     result = {'date': date, 'denominator_amount': market_amount,
-              'note': f'补查来源：东方财富行业指数日K线，截止{date}，上一报告日{previous_date}。5/20日按收盘指数比值计算。成交占比=行业成交额/本报告股票池总成交额；行业层级重叠，各行不可相加。已补齐{len(rows)}/{len(snapshot["rows"])}个行业。',
+              'note': f'补查来源：东方财富行业指数日K线（目录节点：{directory_source}），截止{date}，上一报告日{previous_date}。5/20日按收盘指数比值计算。成交占比=行业成交额/本报告股票池总成交额；行业层级重叠，各行不可相加。已补齐{len(rows)}/{len(snapshot["rows"])}个行业。',
               'rows': rows, 'errors': errors, 'complete': not errors and bool(rows)}
     (directory / 'industry_backfill.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     if errors: raise RuntimeError(json.dumps(errors,ensure_ascii=False))

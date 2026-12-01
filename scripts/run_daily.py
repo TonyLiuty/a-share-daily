@@ -592,6 +592,11 @@ def fetch_market_context(signal_date: str, page_size: int = 80) -> dict[str, Any
     for item in rows:
         # 事件类型必须由标题触发，避免正文摘要中的上下文词把无关公司新闻误归因到某个行业。
         title_text = str(item.get("title") or "")
+        item_time = str(item.get("time") or "")
+        post_close = bool(item_time and item_time[:10] == signal_date and item_time[11:16] > "15:00")
+        post_close_markers = ["国务院", "央行", "人民银行", "证监会", "财政部", "发改委", "商务部", "工信部", "监管", "关税", "出口管制", "停产", "召回", "回购", "增持", "减持", "业绩预告", "重大订单"]
+        if post_close and not any(marker in title_text for marker in post_close_markers):
+            continue
         matches = [rule for rule in event_rules if any(k.lower() in title_text.lower() for k in rule["keywords"])]
         if not matches:
             continue
@@ -617,6 +622,7 @@ def fetch_market_context(signal_date: str, page_size: int = 80) -> dict[str, Any
             "transmission": rule["transmission"],
             "sectors": rule["sectors"],
             "evidence": "新闻快讯同步线索，尚未证明为本日行情的唯一或直接原因",
+            "post_close": post_close,
         })
     event_unique: dict[str, dict[str, Any]] = {}
     for event in events:
@@ -624,7 +630,7 @@ def fetch_market_context(signal_date: str, page_size: int = 80) -> dict[str, Any
     # 同类事件允许保留两条，兼顾覆盖度与去重；优先级相同时保留较新的快讯。
     ranked_events = sorted(
         event_unique.values(),
-        key=lambda x: (int(x.get("priority") or 0), str(x.get("time") or "")),
+        key=lambda x: (int(x.get("priority") or 0), 0 if x.get("post_close") else 1, str(x.get("time") or "")),
         reverse=True,
     )
     type_counts: dict[str, int] = {}
@@ -1770,7 +1776,8 @@ def render_market_overview_lines(
         for event in events:
             title = str(event.get("title") or "").replace("|", "｜")
             stance, rationale = event_stance(event)
-            impact = f"**{stance}：{rationale}**。涉及：{event.get('sectors', '未明确')}。"
+            feedback = f"当日反馈：{market_overview.get('regime', '市场状态待定')}；{market_overview.get('breadth_text', '涨跌家数待核对')}"
+            impact = f"**{stance}：{rationale}**。涉及：{event.get('sectors', '未明确')}。{feedback}。"
             source_link = f"[{title}]({event.get('url') or 'https://www.cls.cn/'})"
             lines.append(
                 f"| {source_link}｜{event.get('time', '')}｜{event.get('source', '')} | {impact} | "
