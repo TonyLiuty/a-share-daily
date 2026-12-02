@@ -2557,6 +2557,10 @@ def main() -> int:
         report = markdown_append(report, context)
         report_path.write_text(report, encoding="utf-8")
         html_path.write_text(markdown_to_html(report, f"A股每日量化与技术分析报告｜{data_date}", context), encoding="utf-8")
+        from validate_report import validate
+        validation = validate(report_path, html_path)
+        if validation.get('status') != 'passed':
+            raise ValueError('Report validation failed: ' + str(validation.get('errors')))
         shutil.copy2(report_path, paths.root / "latest.md")
         # Resolve charts/downloads relative to the dated report when opened via latest.
         latest_html = html_path.read_text(encoding="utf-8").replace('<head>', f'<head><base href="daily/{data_date}/">', 1)

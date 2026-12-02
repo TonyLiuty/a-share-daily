@@ -48,6 +48,11 @@ def validate(report_path: Path, html_path: Path | None) -> dict[str, object]:
     report = report_path.read_text(encoding="utf-8")
     errors: list[str] = []
     checks: dict[str, object] = {}
+    enrichment_path = report_path.parent / 'industry_backfill.json'
+    if enrichment_path.exists():
+        enrichment = json.loads(enrichment_path.read_text(encoding='utf-8'))
+        if enrichment.get('source') == 'local_snapshot_fallback':
+            errors.append('Invalid industry returns: daily-change differences cannot represent 5/20-session returns')
 
     missing = [heading for heading in REQUIRED_HEADINGS if heading not in report]
     checks["required_headings"] = len(REQUIRED_HEADINGS) - len(missing)

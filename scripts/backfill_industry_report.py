@@ -122,7 +122,7 @@ def backfill(directory):
     try:
         codes, directory_source = _fetch_directory(directory, names)
     except RuntimeError as exc:
-        fallback = _snapshot_fallback(directory, snapshot, market_amount)
+        fallback = None  # Daily-return differences are not multi-session returns.
         if fallback:
             (directory / 'industry_backfill.json').write_text(json.dumps(fallback, ensure_ascii=False, indent=2), encoding='utf-8')
             return fallback
