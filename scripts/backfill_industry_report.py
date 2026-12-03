@@ -8,7 +8,7 @@ from pathlib import Path
 import requests
 
 LISTING_PARAMS = dict(po=1, np=1, fltt=2, invt=2, fid='f12', fs='m:90+t:2', fields='f12,f14')
-LISTING_HOSTS = ('push2', 'push2ex', '81.push2')
+LISTING_HOSTS = ('push2', '82.push2', '81.push2')
 
 
 def _load_cached_codes(directory, names):
@@ -63,51 +63,17 @@ def _fetch_directory(directory, names):
     raise RuntimeError(f'industry directory unavailable after retries: {last}')
 
 
-def _snapshot_fallback(directory, snapshot, market_amount):
-    """Calculate Sina-taxonomy horizons from dated local snapshots when code lookup is down."""
-    target = directory.name
-    dated = []
-    for child in sorted(directory.parent.iterdir(), key=lambda p: p.name):
-        if child.name > target or not child.is_dir():
-            continue
-        path = child / 'industry_snapshot.json'
-        if path.exists():
-            try:
-                payload = json.loads(path.read_text(encoding='utf-8'))
-                dated.append((child.name, {r['name']: r for r in payload.get('rows', [])}))
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
-    if not dated or dated[-1][0] != target:
-        return None
-    current = dated[-1][1]
-    names = {r['name'] for r in snapshot.get('rows', [])}
-    compatible = [x for x in dated[:-1] if names.issubset(x[1])]
-    previous = compatible[-1] if compatible else None
-    five = compatible[-5] if len(compatible) >= 5 else (compatible[0] if compatible else None)
-    twenty = compatible[-20] if len(compatible) >= 20 else (compatible[0] if compatible else None)
-    if not previous:
-        return None
-    # Keep the report usable during provider outages: use the longest locally
-    # observed span and record the actual anchor dates in the note.
-    five = five or (list(reversed(dated[:-1]))[-1] if len(dated) > 1 else None)
-    twenty = twenty or (list(reversed(dated[:-1]))[-1] if len(dated) > 1 else None)
-    if not five or not twenty:
-        return None
-    rows = {}
-    for item in snapshot.get('rows', []):
-        name = item['name']
-        if name not in current or name not in previous[1] or name not in five[1] or name not in twenty[1]:
-            return None
-        rows[name] = {'code': '', 'ret_1d': float(current[name]['change_pct']),
-                      'previous': float(previous[1][name]['change_pct']), 'previous_date': previous[0],
-                      'ret_5d': float(current[name]['change_pct']) - float(five[1][name]['change_pct']),
-                      'ret_20d': float(current[name]['change_pct']) - float(twenty[1][name]['change_pct']),
-                      'amount': float(current[name].get('amount') or 0),
-                      'amount_share': float(current[name].get('amount') or 0) / market_amount * 100,
-                      'url': '', 'request_url': 'local:industry_snapshot'}
-    return {'date': target, 'denominator_amount': market_amount,
-            'note': f'行业目录接口不可用，改用截至{target}保存的新浪行业快照计算；上一报告日{previous[0]}，5日锚点{five[0]}、20日锚点{twenty[0]}，按可用快照差值计算。',
-            'rows': rows, 'errors': {}, 'complete': True, 'source': 'local_snapshot_fallback'}
+def _valid_cached_result(saved, date, previous_date, names):
+    """Only reuse a complete Eastmoney result whose raw bars are auditable."""
+    if saved.get('date') != date or saved.get('previous_date') not in (None, previous_date):
+        return False
+    if saved.get('source') == 'local_snapshot_fallback' or not saved.get('complete') or saved.get('errors'):
+        return False
+    rows = saved.get('rows') or {}
+    if set(rows) != set(names):
+        return False
+    return all(row.get('code') and row.get('raw', {}).get('data', {}).get('klines') for row in rows.values())
+
 
 
 def backfill(directory):
@@ -140,7 +106,7 @@ def backfill(directory):
             raise ValueError('Dated industry breadth missing; incompatible taxonomy cannot be substituted')
         code = codes[name]
         existing = saved.get('rows',{}).get(name)
-        if saved.get('date') == date and existing and existing.get('previous_date') == previous_date:
+        if _valid_cached_result(saved, date, previous_date, [x['name'] for x in snapshot['rows']]) and existing:
             rows[name] = existing
             continue
         params={
@@ -183,7 +149,7 @@ def backfill(directory):
       except Exception as exc:
         errors[name] = str(exc)
       print(f'Industry history: {len(rows)}/{len(snapshot["rows"])}; failures: {len(errors)}', flush=True)
-    result = {'date': date, 'denominator_amount': market_amount,
+    result = {'date': date, 'denominator_amount': market_amount, 'source': 'eastmoney',
               'note': f'补查来源：东方财富行业指数日K线（目录节点：{directory_source}），截止{date}，上一报告日{previous_date}。5/20日按收盘指数比值计算。成交占比=行业成交额/本报告股票池总成交额；行业层级重叠，各行不可相加。已补齐{len(rows)}/{len(snapshot["rows"])}个行业。',
               'rows': rows, 'errors': errors, 'complete': not errors and bool(rows)}
     (directory / 'industry_backfill.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

@@ -1539,6 +1539,28 @@ def open_html_in_browser(path: Path) -> tuple[bool, str]:
         return False, f"打开浏览器失败：{exc}"
 
 
+def report_is_published(report_dir: Path) -> bool:
+    """A stale report.md is retryable; duplicate means the complete artifact passed."""
+    required = [report_dir / name for name in ('report.md', 'report.html', 'candidates.csv', 'fundamentals.csv')]
+    if not all(path.is_file() for path in required):
+        return False
+    backfill = report_dir / 'industry_backfill.json'
+    if not backfill.is_file():
+        return False
+    if backfill.is_file():
+        try:
+            payload = json.loads(backfill.read_text(encoding='utf-8'))
+            if payload.get('source') == 'local_snapshot_fallback' or not payload.get('complete') or payload.get('errors'):
+                return False
+        except (OSError, ValueError, TypeError):
+            return False
+    try:
+        from validate_report import validate
+        return validate(report_dir / 'report.md', report_dir / 'report.html')['status'] == 'passed'
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def industry_watchpoints(industry: str, business: str) -> tuple[str, str]:
     text = f"{industry} {business}"
     mapping = [
@@ -1776,7 +1798,7 @@ def render_market_overview_lines(
         for event in events:
             title = str(event.get("title") or "").replace("|", "｜")
             stance, rationale = event_stance(event)
-            feedback = f"当日反馈：{market_overview.get('regime', '市场状态待定')}；{market_overview.get('breadth_text', '涨跌家数待核对')}"
+            feedback = f"当日反馈：{market.get('regime', '市场状态待定')}；{market.get('breadth_text', '涨跌家数待核对')}"
             impact = f"**{stance}：{rationale}**。涉及：{event.get('sectors', '未明确')}。{feedback}。"
             source_link = f"[{title}]({event.get('url') or 'https://www.cls.cn/'})"
             lines.append(
@@ -2380,14 +2402,14 @@ def main() -> int:
             }, ensure_ascii=False))
             return 0
         if probe_date != beijing_today and not args.force:
-            status = "duplicate" if probe_report.exists() else "non_trading_day"
+            status = "duplicate" if report_is_published(probe_report.parent) else "non_trading_day"
             print(json.dumps({
                 "status": status, "beijing_date": beijing_today, "latest_market_date": probe_date,
-                "report": str(probe_report) if probe_report.exists() else None,
+                "report": str(probe_report) if report_is_published(probe_report.parent) else None,
                 "message": "当日不是已更新的A股交易日，未新增信号。",
             }, ensure_ascii=False))
             return 0
-        if probe_report.exists() and not args.force:
+        if report_is_published(probe_report.parent) and not args.force:
             print(json.dumps({"status": "duplicate", "data_date": probe_date, "report": str(probe_report)}, ensure_ascii=False))
             return 0
 
@@ -2425,14 +2447,14 @@ def main() -> int:
         fundamentals_path = report_dir / "fundamentals.csv"
         beijing_today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
         if data_date != beijing_today and not args.force:
-            status = "duplicate" if report_path.exists() else "non_trading_day"
+            status = "duplicate" if report_is_published(report_dir) else "non_trading_day"
             print(json.dumps({
                 "status": status, "beijing_date": beijing_today, "latest_market_date": data_date,
-                "report": str(report_path) if report_path.exists() else None,
+                "report": str(report_path) if report_is_published(report_dir) else None,
                 "message": "当日不是已更新的A股交易日，未新增信号。",
             }, ensure_ascii=False))
             return 0
-        if report_path.exists() and not args.force:
+        if report_is_published(report_dir) and not args.force:
             print(json.dumps({"status": "duplicate", "data_date": data_date, "report": str(report_path)}, ensure_ascii=False))
             return 0
 
