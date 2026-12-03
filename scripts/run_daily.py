@@ -2378,8 +2378,14 @@ def main() -> int:
     paths = create_paths(Path(args.output).resolve())
     try:
         config = load_config(paths.config)
-        from experimental_selection import prepare_policy
-        prepared=prepare_policy(config,paths.root,args.industry_policy,args.industry_history,args.industry_master)
+        # Experimental industry-policy support is optional.  Keep the daily
+        # production path independent from research-only modules so a stale
+        # optional install cannot stop ordinary report generation at startup.
+        if any((args.industry_policy, args.industry_history, args.industry_master)):
+            from experimental_selection import prepare_policy
+            prepared=prepare_policy(config,paths.root,args.industry_policy,args.industry_history,args.industry_master)
+        else:
+            prepared=config
         if prepared!=config:
             paths.config.write_text(json.dumps(prepared,ensure_ascii=False,indent=2),encoding='utf-8')
         config=prepared

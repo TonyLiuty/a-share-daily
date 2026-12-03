@@ -33,6 +33,7 @@ def _load_cached_codes(directory, names):
 def _fetch_directory(directory, names):
     params = dict(LISTING_PARAMS, pn=1, pz=100)
     last = None
+    attempts = []
     for attempt in range(5):
         host = LISTING_HOSTS[attempt % len(LISTING_HOSTS)]
         try:
@@ -56,11 +57,13 @@ def _fetch_directory(directory, names):
             return codes, f'{host}.eastmoney.com'
         except Exception as exc:
             last = exc
+            attempts.append({'host': host, 'error': f'{type(exc).__name__}: {exc}'})
             time.sleep(1.0 + attempt * 0.5)
     cached, cached_date = _load_cached_codes(directory, names)
     if cached:
         return cached, f'cached:{cached_date}'
-    raise RuntimeError(f'industry directory unavailable after retries: {last}')
+    detail = json.dumps({'stage': 'industry_directory', 'attempts': attempts}, ensure_ascii=False)
+    raise RuntimeError(f'industry directory unavailable after retries: {detail}')
 
 
 def _valid_cached_result(saved, date, previous_date, names):
@@ -88,10 +91,12 @@ def backfill(directory):
     try:
         codes, directory_source = _fetch_directory(directory, names)
     except RuntimeError as exc:
-        fallback = None  # Daily-return differences are not multi-session returns.
-        if fallback:
-            (directory / 'industry_backfill.json').write_text(json.dumps(fallback, ensure_ascii=False, indent=2), encoding='utf-8')
-            return fallback
+        diagnostic = {
+            'stage': 'industry_directory', 'date': date, 'status': 'data_error',
+            'error': str(exc), 'message': '行业目录未取得有效的同口径代码映射；未用日涨跌差分替代5/20日收益。',
+        }
+        (directory / 'failure_diagnostics.json').write_text(
+            json.dumps(diagnostic, ensure_ascii=False, indent=2), encoding='utf-8')
         raise exc
     prior = sorted(p.name for p in directory.parent.iterdir() if p.name < date and (p/'report.md').exists())
     previous_date = prior[-1] if prior else None
